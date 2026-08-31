@@ -1,0 +1,568 @@
+import {
+  consumeEventStream,
+  editMessageBranch,
+  loadConversation,
+  listThreads,
+  regenerateMessageBranch,
+  sendMessage,
+} from "/api.js";
+import { renderMarkdown } from "/markdown.js";
+
+const form = document.querySelector("#chat-form");
+const input = document.querySelector("#message-input");
+const messages = document.querySelector("#messages");
+const sendButton = document.querySelector("#send-button");
+const newChatButton = document.querySelector("#new-chat-button");
+const historyButton = document.querySelector("#history-button");
+const historyDialog = document.querySelector("#history-dialog");
+const historyCloseButton = document.querySelector("#history-close-button");
+const threadList = document.querySelector("#thread-list");
+const threadStorageKey = "langgraph-chat-thread-id";
+const checkpointStoragePrefix = "langgraph-chat-checkpoint:";
+let followOutput = true;
+let scrollFrame = null;
+let touchStartY = null;
+let lastScrollTop = messages.scrollTop;
+let historyLoadVersion = 0;
+let activeCheckpointId = null;
+let currentHistory = { messages: [] };
+let deferredHistoryCheckpoint = null;
+let busy = false;
+let activeRequestController = null;
+const deferredMarkdownRenders = new Set();
+
+function createThreadId() {
+  if (window.crypto?.randomUUID) return window.crypto.randomUUID();
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+function readThreadId() {
+  try {
+    return localStorage.getItem(threadStorageKey) || createThreadId();
+  } catch (_) {
+    return createThreadId();
+  }
+}
+
+function saveThreadId(value) {
+  try {
+    localStorage.setItem(threadStorageKey, value);
+  } catch (_) {
+    // In-memory continuity remains available when storage is disabled.
+  }
+}
+
+let threadId = readThreadId();
+saveThreadId(threadId);
+
+function readCheckpointId() {
+  try {
+    return localStorage.getItem(`${checkpointStoragePrefix}${threadId}`);
+  } catch (_) {
+    return null;
+  }
+}
+
+function saveCheckpointId(value) {
+  activeCheckpointId = value || null;
+  try {
+    const key = `${checkpointStoragePrefix}${threadId}`;
+    if (activeCheckpointId) localStorage.setItem(key, activeCheckpointId);
+    else localStorage.removeItem(key);
+  } catch (_) {
+    // The in-memory branch selection still works without storage.
+  }
+}
+
+function setBusy(value) {
+  busy = value;
+  const canStop = value && activeRequestController !== null;
+  sendButton.disabled = value && !canStop;
+  sendButton.textContent = canStop ? "■" : "↑";
+  sendButton.dataset.mode = canStop ? "stop" : "send";
+  sendButton.setAttribute("aria-label", canStop ? "Stop generation" : "Send message");
+  newChatButton.disabled = value;
+  historyButton.disabled = value;
+  document.querySelectorAll(".message-action").forEach((button) => {
+    button.disabled = value || button.dataset.unavailable === "true";
+  });
+}
+
+function beginCancellableRequest(cancellable = true) {
+  const controller = new AbortController();
+  if (cancellable) activeRequestController = controller;
+  setBusy(true);
+  return controller;
+}
+
+function clearCancellableRequest(controller) {
+  if (activeRequestController === controller) {
+    activeRequestController = null;
+    setBusy(busy);
+  }
+}
+
+activeCheckpointId = readCheckpointId();
+
+function isAtBottom() {
+  return messages.scrollHeight - messages.scrollTop - messages.clientHeight <= 2;
+}
+
+function scrollToBottomIfFollowing() {
+  if (!followOutput || scrollFrame !== null) return;
+  scrollFrame = requestAnimationFrame(() => {
+    scrollFrame = null;
+    if (followOutput) messages.scrollTop = messages.scrollHeight;
+  });
+}
+
+function stopFollowingOutput() {
+  followOutput = false;
+  if (scrollFrame !== null) {
+    cancelAnimationFrame(scrollFrame);
+    scrollFrame = null;
+  }
+}
+
+messages.addEventListener("scroll", () => {
+  const scrollingDown = messages.scrollTop >= lastScrollTop;
+  if (isAtBottom() && (followOutput || scrollingDown)) {
+    const wasFollowing = followOutput;
+    followOutput = true;
+    if (!wasFollowing) {
+      [...deferredMarkdownRenders].forEach((render) => render());
+      if (deferredHistoryCheckpoint && !busy) {
+        const checkpointToLoad = deferredHistoryCheckpoint;
+        deferredHistoryCheckpoint = null;
+        queueMicrotask(() => loadHistory(checkpointToLoad));
+      }
+    }
+  } else {
+    followOutput = false;
+  }
+  lastScrollTop = messages.scrollTop;
+});
+
+messages.addEventListener("wheel", (event) => {
+  if (event.deltaY < 0 && messages.scrollTop > 0) stopFollowingOutput();
+}, { passive: true });
+
+messages.addEventListener("touchstart", (event) => {
+  touchStartY = event.touches[0]?.clientY ?? null;
+}, { passive: true });
+
+messages.addEventListener("touchmove", (event) => {
+  const currentY = event.touches[0]?.clientY;
+  if (
+    touchStartY !== null
+    && currentY !== undefined
+    && currentY > touchStartY + 4
+    && messages.scrollTop > 0
+  ) {
+    stopFollowingOutput();
+  }
+  touchStartY = currentY ?? null;
+}, { passive: true });
+
+messages.addEventListener("touchend", () => {
+  touchStartY = null;
+}, { passive: true });
+
+function createActionButton(label, title, onClick, unavailable = false) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "message-action";
+  button.textContent = label;
+  button.title = title;
+  button.setAttribute("aria-label", title);
+  button.dataset.unavailable = String(unavailable);
+  button.disabled = busy || unavailable;
+  button.addEventListener("click", onClick);
+  return button;
+}
+
+function buildMessageActions(historyMessage, row, bubble) {
+  const actions = document.createElement("div");
+  actions.className = "message-actions";
+  const variants = historyMessage.variants || [];
+  const activeVariant = historyMessage.active_variant || 0;
+
+  if (variants.length > 1) {
+    actions.classList.add("has-variants");
+    actions.append(
+      createActionButton("‹", "Previous branch", () => {
+        loadHistory(variants[activeVariant - 1].leaf_checkpoint_id);
+      }, activeVariant === 0),
+    );
+    const count = document.createElement("span");
+    count.className = "variant-count";
+    count.textContent = `${activeVariant + 1} / ${variants.length}`;
+    actions.append(count);
+    actions.append(
+      createActionButton("›", "Next branch", () => {
+        loadHistory(variants[activeVariant + 1].leaf_checkpoint_id);
+      }, activeVariant === variants.length - 1),
+    );
+  }
+
+  actions.append(
+    createActionButton("Edit", `Edit ${historyMessage.role} message`, () => {
+      beginEdit(historyMessage, row, bubble, actions);
+    }),
+  );
+  if (historyMessage.role === "assistant") {
+    actions.append(
+      createActionButton("Retry", "Regenerate response", () => {
+        regenerateMessage(historyMessage);
+      }),
+    );
+  }
+  return actions;
+}
+
+function renderMessageContent(bubble, role, content) {
+  bubble.className = `message ${role} markdown`;
+  renderMarkdown(bubble, content);
+}
+
+function addMessage(text, role, historyMessage = null) {
+  document.querySelector("#empty-state")?.remove();
+  const row = document.createElement("div");
+  const bubble = document.createElement("div");
+  row.className = `message-row ${role}-row`;
+  renderMessageContent(bubble, role, text);
+  row.appendChild(bubble);
+  if (historyMessage) row.appendChild(buildMessageActions(historyMessage, row, bubble));
+  messages.appendChild(row);
+  scrollToBottomIfFollowing();
+  return bubble;
+}
+
+function beginEdit(historyMessage, row, bubble, actions) {
+  const editor = document.createElement("textarea");
+  editor.className = "edit-input";
+  editor.value = historyMessage.content;
+  editor.maxLength = 10000;
+  bubble.className = `message ${historyMessage.role}`;
+  bubble.replaceChildren(editor);
+
+  const editActions = document.createElement("div");
+  editActions.className = "message-actions has-variants";
+  editActions.append(
+    createActionButton("Save", "Save edit as a new branch", () => {
+      const content = editor.value.trim();
+      if (content) editMessage(historyMessage, content);
+    }),
+    createActionButton("Cancel", "Cancel edit", () => {
+      renderMessageContent(bubble, historyMessage.role, historyMessage.content);
+      editActions.replaceWith(buildMessageActions(historyMessage, row, bubble));
+    }),
+  );
+  actions.replaceWith(editActions);
+  editor.focus();
+  editor.setSelectionRange(editor.value.length, editor.value.length);
+}
+
+function showEmptyState() {
+  const empty = document.createElement("div");
+  const title = document.createElement("strong");
+  empty.className = "empty";
+  empty.id = "empty-state";
+  title.textContent = "What can I help with?";
+  empty.append(title, document.createTextNode("Send a message to your LangGraph agent."));
+  messages.replaceChildren(empty);
+  followOutput = true;
+  lastScrollTop = 0;
+  messages.scrollTop = 0;
+}
+
+function showThreadListStatus(message) {
+  const status = document.createElement("div");
+  status.className = "thread-list-status";
+  status.textContent = message;
+  threadList.replaceChildren(status);
+}
+
+async function switchThread(selectedThreadId) {
+  historyDialog.close();
+  historyLoadVersion += 1;
+  threadId = selectedThreadId;
+  saveThreadId(threadId);
+  activeCheckpointId = readCheckpointId();
+  currentHistory = { messages: [] };
+  deferredHistoryCheckpoint = null;
+  deferredMarkdownRenders.clear();
+  followOutput = true;
+  await loadHistory(activeCheckpointId);
+}
+
+async function openHistory() {
+  showThreadListStatus("Loading…");
+  historyDialog.showModal();
+  historyButton.disabled = true;
+  try {
+    const threadIds = await listThreads();
+    if (threadIds.length === 0) {
+      showThreadListStatus("No saved conversations yet.");
+      return;
+    }
+
+    const fragment = document.createDocumentFragment();
+    threadIds.forEach((savedThreadId) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "thread-item";
+      button.textContent = savedThreadId;
+      button.setAttribute("aria-current", String(savedThreadId === threadId));
+      button.addEventListener("click", () => switchThread(savedThreadId));
+      fragment.append(button);
+    });
+    threadList.replaceChildren(fragment);
+  } catch (error) {
+    showThreadListStatus(`Error: ${error.message}`);
+  } finally {
+    historyButton.disabled = busy;
+  }
+}
+
+function renderConversation(history, forceBottom = false) {
+  const previousScrollTop = messages.scrollTop;
+  const shouldFollow = forceBottom || followOutput;
+  currentHistory = history;
+  if (history.messages.length === 0) {
+    showEmptyState();
+    return;
+  }
+
+  messages.replaceChildren();
+  history.messages.forEach((historyMessage) => {
+    addMessage(historyMessage.content, historyMessage.role, historyMessage);
+  });
+
+  followOutput = shouldFollow;
+  requestAnimationFrame(() => {
+    messages.scrollTop = shouldFollow ? messages.scrollHeight : previousScrollTop;
+    lastScrollTop = messages.scrollTop;
+  });
+}
+
+async function loadHistory(requestedCheckpoint = activeCheckpointId) {
+  const loadVersion = ++historyLoadVersion;
+  const loadingThreadId = threadId;
+  const isInitialLoad = currentHistory.messages.length === 0;
+  setBusy(true);
+
+  try {
+    let history;
+    try {
+      history = await loadConversation(loadingThreadId, requestedCheckpoint);
+    } catch (error) {
+      if (!requestedCheckpoint) throw error;
+      saveCheckpointId(null);
+      history = await loadConversation(loadingThreadId);
+    }
+    if (loadVersion !== historyLoadVersion) return;
+    saveCheckpointId(history.checkpoint_id);
+    deferredHistoryCheckpoint = null;
+    renderConversation(history, isInitialLoad);
+  } catch (error) {
+    if (loadVersion === historyLoadVersion) addMessage(`Error: ${error.message}`, "assistant");
+  } finally {
+    if (loadVersion === historyLoadVersion) {
+      setBusy(false);
+      input.focus();
+    }
+  }
+}
+
+function createStreamingRenderer(bubble) {
+  let assistantText = "";
+  let markdownFrame = null;
+
+  function renderAssistant() {
+    if (!followOutput) {
+      deferredMarkdownRenders.add(renderAssistant);
+      return;
+    }
+    deferredMarkdownRenders.delete(renderAssistant);
+    renderMarkdown(bubble, assistantText);
+    scrollToBottomIfFollowing();
+  }
+
+  return (token) => {
+    assistantText += token;
+    if (markdownFrame !== null) return;
+    markdownFrame = requestAnimationFrame(() => {
+      markdownFrame = null;
+      renderAssistant();
+    });
+  };
+}
+
+function renderBranchPreview(prefix, replacement, expectAssistant) {
+  messages.replaceChildren();
+  prefix.forEach((historyMessage) => {
+    addMessage(historyMessage.content, historyMessage.role, historyMessage);
+  });
+  if (replacement) addMessage(replacement.content, replacement.role);
+  followOutput = true;
+  const assistantBubble = expectAssistant ? addMessage("", "assistant") : null;
+  scrollToBottomIfFollowing();
+  return assistantBubble;
+}
+
+async function finishBranchOperation(newCheckpoint) {
+  saveCheckpointId(newCheckpoint);
+  if (followOutput) {
+    await loadHistory(newCheckpoint);
+  } else {
+    deferredHistoryCheckpoint = newCheckpoint;
+    setBusy(false);
+  }
+}
+
+async function editMessage(historyMessage, content) {
+  const messageIndex = currentHistory.messages.findIndex(
+    (message) => message.checkpoint_id === historyMessage.checkpoint_id,
+  );
+  if (messageIndex < 0) return;
+  const previousCheckpoint = activeCheckpointId;
+  const controller = beginCancellableRequest(historyMessage.role === "user");
+  const assistantBubble = renderBranchPreview(
+    currentHistory.messages.slice(0, messageIndex),
+    { role: historyMessage.role, content },
+    historyMessage.role === "user",
+  );
+
+  try {
+    const response = await editMessageBranch(
+      threadId,
+      historyMessage.checkpoint_id,
+      content,
+      controller.signal,
+    );
+    const onToken = assistantBubble ? createStreamingRenderer(assistantBubble) : () => {};
+    const newCheckpoint = await consumeEventStream(response, onToken);
+    clearCancellableRequest(controller);
+    await finishBranchOperation(newCheckpoint);
+  } catch (error) {
+    clearCancellableRequest(controller);
+    await loadHistory(previousCheckpoint);
+    if (!controller.signal.aborted) addMessage(`Error: ${error.message}`, "assistant");
+  } finally {
+    clearCancellableRequest(controller);
+    setBusy(false);
+    input.focus();
+  }
+}
+
+async function regenerateMessage(historyMessage) {
+  const messageIndex = currentHistory.messages.findIndex(
+    (message) => message.checkpoint_id === historyMessage.checkpoint_id,
+  );
+  if (messageIndex < 0) return;
+  const previousCheckpoint = activeCheckpointId;
+  const controller = beginCancellableRequest();
+  const assistantBubble = renderBranchPreview(
+    currentHistory.messages.slice(0, messageIndex),
+    null,
+    true,
+  );
+
+  try {
+    const response = await regenerateMessageBranch(
+      threadId,
+      historyMessage.checkpoint_id,
+      controller.signal,
+    );
+    const newCheckpoint = await consumeEventStream(
+      response,
+      createStreamingRenderer(assistantBubble),
+    );
+    clearCancellableRequest(controller);
+    await finishBranchOperation(newCheckpoint);
+  } catch (error) {
+    clearCancellableRequest(controller);
+    await loadHistory(previousCheckpoint);
+    if (!controller.signal.aborted) addMessage(`Error: ${error.message}`, "assistant");
+  } finally {
+    clearCancellableRequest(controller);
+    setBusy(false);
+    input.focus();
+  }
+}
+
+function resizeInput() {
+  input.style.height = "auto";
+  input.style.height = `${Math.min(input.scrollHeight, 160)}px`;
+}
+
+input.addEventListener("input", resizeInput);
+input.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    form.requestSubmit();
+  }
+});
+
+historyButton.addEventListener("click", openHistory);
+historyCloseButton.addEventListener("click", () => historyDialog.close());
+historyDialog.addEventListener("click", (event) => {
+  if (event.target === historyDialog) historyDialog.close();
+});
+
+newChatButton.addEventListener("click", () => {
+  historyLoadVersion += 1;
+  threadId = createThreadId();
+  saveThreadId(threadId);
+  saveCheckpointId(null);
+  currentHistory = { messages: [] };
+  deferredHistoryCheckpoint = null;
+  deferredMarkdownRenders.clear();
+  showEmptyState();
+  setBusy(false);
+  input.focus();
+});
+
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (busy) {
+    activeRequestController?.abort();
+    return;
+  }
+  const message = input.value.trim();
+  if (!message) return;
+
+  const previousCheckpoint = activeCheckpointId;
+  followOutput = true;
+  addMessage(message, "user");
+  input.value = "";
+  resizeInput();
+  const controller = beginCancellableRequest();
+  const assistantBubble = addMessage("", "assistant");
+
+  try {
+    const response = await sendMessage(
+      threadId,
+      activeCheckpointId,
+      message,
+      controller.signal,
+    );
+    const newCheckpoint = await consumeEventStream(
+      response,
+      createStreamingRenderer(assistantBubble),
+    );
+    clearCancellableRequest(controller);
+    await finishBranchOperation(newCheckpoint);
+  } catch (error) {
+    clearCancellableRequest(controller);
+    await loadHistory(previousCheckpoint);
+    if (!controller.signal.aborted) addMessage(`Error: ${error.message}`, "assistant");
+  } finally {
+    clearCancellableRequest(controller);
+    setBusy(false);
+    input.focus();
+  }
+});
+
+loadHistory();

@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="Chat with a LangGraph agent" />
+    <title>LangGraph Chat</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.18.4/dist/katex.min.css" integrity="sha384-u1zONI5gPXUx0UKI62c75/zww972y0v2rSK5ZYlVdS6xEuWDeZWUI66v6t1gvlXJ" crossorigin="anonymous" />
+    <link rel="stylesheet" href="/styles.css" />
+    <script defer src="https://cdn.jsdelivr.net/npm/marked@18.0.11/lib/marked.umd.js" integrity="sha384-N2BlPYJH0HRuJRIZOGNTL/ymqHb++FCViUqW4rdB5/7fH+KvFTqyCvPPQ8X4nElj" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/dompurify@3.4.7/dist/purify.min.js" integrity="sha384-C5g1ZoYBpnvKyArNZI21kaBEk3egHOYfHj/cUOHmyJ7CSDMyNMyM+STqfkBt8m2Y" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.18.4/dist/katex.min.js" integrity="sha384-ykMNcWQhhTUb0YV9SPpPUFURHZ+tWmubkakGBP+OgNK/UXdO2gtzglWx0Rj9hnO3" crossorigin="anonymous"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.18.4/dist/contrib/auto-render.min.js" integrity="sha384-bjyGPfbij8/NDKJhSGZNP/khQVgtHUE5exjm4Ydllo42FwIgYsdLO2lXGmRBf5Mz" crossorigin="anonymous"></script>
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div class="mark" aria-hidden="true">⌁</div>
+        <div class="identity">
+          <h1>LangGraph Chat</h1>
+          <p>Reusable chat boilerplate</p>
+        </div>
+        <button type="button" class="header-action" id="history-button">History</button>
+        <button type="button" class="new-chat" id="new-chat-button">New chat</button>
+      </header>
+
+      <section id="messages" aria-live="polite">
+        <div class="empty" id="empty-state">
+          <strong>What can I help with?</strong>
+          Send a message to your LangGraph agent.
+        </div>
+      </section>
+
+      <form class="composer" id="chat-form">
+        <textarea id="message-input" rows="1" maxlength="10000" placeholder="Message your agent…" aria-label="Message" autofocus></textarea>
+        <button type="submit" id="send-button" aria-label="Send message">↑</button>
+      </form>
+    </main>
+
+    <dialog id="history-dialog" aria-labelledby="history-title">
+      <section class="history-panel">
+        <header class="history-header">
+          <h2 id="history-title">Conversation history</h2>
+          <button type="button" class="dialog-close" id="history-close-button" aria-label="Close history">×</button>
+        </header>
+        <div class="thread-list" id="thread-list"></div>
+      </section>
+    </dialog>
+  </body>
+</html>
