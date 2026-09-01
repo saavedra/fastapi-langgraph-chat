@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from langchain_core.messages import AIMessage, HumanMessage
+from langgraph.graph import START
 from starlette.responses import StreamingResponse
 
 from langgraph_chat.conversations import (
@@ -106,27 +107,24 @@ async def edit_message(edit: EditRequest, request: Request) -> StreamingResponse
 
     async def stream_edit() -> AsyncIterator[str]:
         async with runtime.thread_locks.hold(edit.thread_id):
-            if isinstance(target_message, HumanMessage):
-                edited_message = HumanMessage(
-                    id=target_message.id,
-                    content=edit.content,
-                )
-                async for event in stream_graph_run(
-                    runtime.agent,
-                    edit.thread_id,
-                    {"messages": [edited_message]},
-                    parent_config,
-                    runtime.settings.request_timeout_seconds,
-                ):
-                    yield event
-                return
-
             try:
-                edited_message = AIMessage(id=target_message.id, content=edit.content)
+                if isinstance(target_message, HumanMessage):
+                    edited_message = HumanMessage(
+                        id=target_message.id,
+                        content=edit.content,
+                    )
+                    as_node = START
+                else:
+                    edited_message = AIMessage(
+                        id=target_message.id,
+                        content=edit.content,
+                    )
+                    as_node = "generate_completion"
+
                 fork_config = await runtime.agent.aupdate_state(
                     parent_config,
                     {"messages": [edited_message]},
-                    as_node="generate_completion",
+                    as_node=as_node,
                 )
                 result_checkpoint = checkpoint_id(fork_config)
                 if result_checkpoint is None:
@@ -136,7 +134,7 @@ async def edit_message(edit: EditRequest, request: Request) -> StreamingResponse
                 raise
             except Exception:
                 logger.exception(
-                    "Assistant edit failed for thread %s",
+                    "Message edit failed for thread %s",
                     edit.thread_id,
                 )
                 yield ndjson_event(

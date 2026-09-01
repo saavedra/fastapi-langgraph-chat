@@ -66,7 +66,8 @@ The interface supports:
 - navigating between branches
 - Markdown and math in user and assistant messages
 
-Edits create new branches; they do not overwrite existing messages. The History
+Saving an edit creates a branch containing only the edited message; it never
+generates a response. Regeneration remains a separate Retry action. The History
 dialog obtains its thread IDs directly from the checkpointer, so there is no
 separate conversation table.
 

@@ -1,12 +1,16 @@
 const API_BASE = "/api/v1";
 
 async function errorFromResponse(response, fallback) {
+  let message = fallback;
   try {
     const data = await response.json();
-    return new Error(data.detail || fallback);
+    message = data.detail || fallback;
   } catch (_) {
-    return new Error(fallback);
+    // Keep the endpoint-specific fallback for non-JSON server responses.
   }
+  const error = new Error(message);
+  error.status = response.status;
+  return error;
 }
 
 async function postStream(path, body, signal) {

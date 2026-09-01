@@ -264,6 +264,34 @@ function addMessage(text, role, historyMessage = null) {
   return bubble;
 }
 
+function friendlyErrorMessage(error) {
+  const message = String(error?.message || "");
+  if (/failed to fetch|networkerror|load failed|fetch resource/i.test(message)) {
+    return "Could not reach the server.";
+  }
+  return message || "The request could not be completed.";
+}
+
+function showRequestError(error, retry) {
+  messages.querySelectorAll(".request-error-row").forEach((row) => row.remove());
+  const bubble = addMessage(friendlyErrorMessage(error), "assistant");
+  const row = bubble.closest(".message-row");
+  row.classList.add("request-error-row");
+  bubble.classList.add("request-error");
+
+  const actions = document.createElement("div");
+  actions.className = "message-actions has-variants";
+  actions.append(
+    createActionButton("Retry", "Retry request", () => {
+      row.remove();
+      retry();
+    }),
+  );
+  row.append(actions);
+  followOutput = true;
+  scrollToBottomIfFollowing();
+}
+
 function beginEdit(historyMessage, row, bubble) {
   const actions = row.querySelector(":scope > .message-actions");
   if (!actions || row.classList.contains("editing") || busy) return;
@@ -338,6 +366,19 @@ function showThreadListStatus(message) {
   threadList.replaceChildren(status);
 }
 
+function showThreadListError(error) {
+  const status = document.createElement("div");
+  const retry = document.createElement("button");
+  status.className = "thread-list-status";
+  status.append(document.createTextNode(friendlyErrorMessage(error)));
+  retry.type = "button";
+  retry.className = "thread-list-retry";
+  retry.textContent = "Retry";
+  retry.addEventListener("click", openHistory);
+  status.append(retry);
+  threadList.replaceChildren(status);
+}
+
 async function switchThread(selectedThreadId) {
   historyDialog.close();
   historyLoadVersion += 1;
@@ -348,12 +389,13 @@ async function switchThread(selectedThreadId) {
   deferredHistoryCheckpoint = null;
   deferredMarkdownRenders.clear();
   followOutput = true;
+  showEmptyState();
   await loadHistory(activeCheckpointId);
 }
 
 async function openHistory() {
   showThreadListStatus("Loading…");
-  historyDialog.showModal();
+  if (!historyDialog.open) historyDialog.showModal();
   historyButton.disabled = true;
   try {
     const threadIds = await listThreads();
@@ -374,7 +416,7 @@ async function openHistory() {
     });
     threadList.replaceChildren(fragment);
   } catch (error) {
-    showThreadListStatus(`Error: ${error.message}`);
+    showThreadListError(error);
   } finally {
     historyButton.disabled = busy;
   }
@@ -404,7 +446,7 @@ async function deleteCurrentChat() {
     deferredMarkdownRenders.clear();
     showEmptyState();
   } catch (error) {
-    addMessage(`Error: ${error.message}`, "assistant");
+    showRequestError(error, deleteCurrentChat);
   } finally {
     setBusy(false);
     input.focus();
@@ -432,6 +474,14 @@ function renderConversation(history, forceBottom = false) {
   });
 }
 
+function restoreConversationAfterFailure(previousCheckpoint) {
+  saveCheckpointId(previousCheckpoint);
+  deferredHistoryCheckpoint = null;
+  deferredMarkdownRenders.clear();
+  followOutput = true;
+  renderConversation(currentHistory, true);
+}
+
 async function loadHistory(requestedCheckpoint = activeCheckpointId) {
   const loadVersion = ++historyLoadVersion;
   const loadingThreadId = threadId;
@@ -443,7 +493,7 @@ async function loadHistory(requestedCheckpoint = activeCheckpointId) {
     try {
       history = await loadConversation(loadingThreadId, requestedCheckpoint);
     } catch (error) {
-      if (!requestedCheckpoint) throw error;
+      if (!requestedCheckpoint || error.status !== 404) throw error;
       saveCheckpointId(null);
       history = await loadConversation(loadingThreadId);
     }
@@ -452,7 +502,9 @@ async function loadHistory(requestedCheckpoint = activeCheckpointId) {
     deferredHistoryCheckpoint = null;
     renderConversation(history, isInitialLoad);
   } catch (error) {
-    if (loadVersion === historyLoadVersion) addMessage(`Error: ${error.message}`, "assistant");
+    if (loadVersion === historyLoadVersion) {
+      showRequestError(error, () => loadHistory(requestedCheckpoint));
+    }
   } finally {
     if (loadVersion === historyLoadVersion) {
       setBusy(false);
@@ -513,11 +565,11 @@ async function editMessage(historyMessage, content) {
   );
   if (messageIndex < 0) return;
   const previousCheckpoint = activeCheckpointId;
-  const controller = beginCancellableRequest(historyMessage.role === "user");
-  const assistantBubble = renderBranchPreview(
+  const controller = beginCancellableRequest(false);
+  renderBranchPreview(
     currentHistory.messages.slice(0, messageIndex),
     { role: historyMessage.role, content },
-    historyMessage.role === "user",
+    false,
   );
 
   try {
@@ -527,14 +579,15 @@ async function editMessage(historyMessage, content) {
       content,
       controller.signal,
     );
-    const onToken = assistantBubble ? createStreamingRenderer(assistantBubble) : () => {};
-    const newCheckpoint = await consumeEventStream(response, onToken);
+    const newCheckpoint = await consumeEventStream(response, () => {});
     clearCancellableRequest(controller);
     await finishBranchOperation(newCheckpoint);
   } catch (error) {
     clearCancellableRequest(controller);
-    await loadHistory(previousCheckpoint);
-    if (!controller.signal.aborted) addMessage(`Error: ${error.message}`, "assistant");
+    restoreConversationAfterFailure(previousCheckpoint);
+    if (!controller.signal.aborted) {
+      showRequestError(error, () => editMessage(historyMessage, content));
+    }
   } finally {
     clearCancellableRequest(controller);
     setBusy(false);
@@ -569,8 +622,43 @@ async function regenerateMessage(historyMessage) {
     await finishBranchOperation(newCheckpoint);
   } catch (error) {
     clearCancellableRequest(controller);
-    await loadHistory(previousCheckpoint);
-    if (!controller.signal.aborted) addMessage(`Error: ${error.message}`, "assistant");
+    restoreConversationAfterFailure(previousCheckpoint);
+    if (!controller.signal.aborted) {
+      showRequestError(error, () => regenerateMessage(historyMessage));
+    }
+  } finally {
+    clearCancellableRequest(controller);
+    setBusy(false);
+    input.focus();
+  }
+}
+
+async function submitChatMessage(message, parentCheckpoint) {
+  const previousCheckpoint = parentCheckpoint;
+  followOutput = true;
+  addMessage(message, "user");
+  const controller = beginCancellableRequest();
+  const assistantBubble = addMessage("", "assistant");
+
+  try {
+    const response = await sendMessage(
+      threadId,
+      parentCheckpoint,
+      message,
+      controller.signal,
+    );
+    const newCheckpoint = await consumeEventStream(
+      response,
+      createStreamingRenderer(assistantBubble),
+    );
+    clearCancellableRequest(controller);
+    await finishBranchOperation(newCheckpoint);
+  } catch (error) {
+    clearCancellableRequest(controller);
+    restoreConversationAfterFailure(previousCheckpoint);
+    if (!controller.signal.aborted) {
+      showRequestError(error, () => submitChatMessage(message, parentCheckpoint));
+    }
   } finally {
     clearCancellableRequest(controller);
     setBusy(false);
@@ -633,36 +721,10 @@ form.addEventListener("submit", async (event) => {
   const message = input.value.trim();
   if (!message) return;
 
-  const previousCheckpoint = activeCheckpointId;
-  followOutput = true;
-  addMessage(message, "user");
+  const parentCheckpoint = activeCheckpointId;
   input.value = "";
   resizeInput();
-  const controller = beginCancellableRequest();
-  const assistantBubble = addMessage("", "assistant");
-
-  try {
-    const response = await sendMessage(
-      threadId,
-      activeCheckpointId,
-      message,
-      controller.signal,
-    );
-    const newCheckpoint = await consumeEventStream(
-      response,
-      createStreamingRenderer(assistantBubble),
-    );
-    clearCancellableRequest(controller);
-    await finishBranchOperation(newCheckpoint);
-  } catch (error) {
-    clearCancellableRequest(controller);
-    await loadHistory(previousCheckpoint);
-    if (!controller.signal.aborted) addMessage(`Error: ${error.message}`, "assistant");
-  } finally {
-    clearCancellableRequest(controller);
-    setBusy(false);
-    input.focus();
-  }
+  await submitChatMessage(message, parentCheckpoint);
 });
 
 loadHistory();

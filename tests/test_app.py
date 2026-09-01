@@ -19,7 +19,6 @@ class MockStreamingModel:
         responses: tuple[tuple[str, ...], ...] = (
             ("Original ", "reply"),
             ("Regenerated ", "reply"),
-            ("Edited-user ", "reply"),
             ("Follow-up ", "reply"),
         ),
     ) -> None:
@@ -135,6 +134,11 @@ def test_root_serves_split_chat_interface(tmp_path: Path) -> None:
     assert "deleteCurrentChat" in script.text
     assert "await deleteThread(deletedThreadId)" in script.text
     assert "value || currentHistory.messages.length === 0" in script.text
+    assert "showRequestError" in script.text
+    assert "showThreadListError" in script.text
+    assert 'return "Could not reach the server."' in script.text
+    assert 'createActionButton("Retry", "Retry request"' in script.text
+    assert "restoreConversationAfterFailure" in script.text
     assert "activeRequestController?.abort()" in script.text
     assert '"Stop generation"' in script.text
     assert "bubble.className = `message ${role} markdown`" in script.text
@@ -336,8 +340,8 @@ def test_chat_branching_editing_and_persistence(tmp_path: Path) -> None:
 
     assert [message["content"] for message in result["edited_user"]["messages"]] == [
         "Edited question",
-        "Edited-user reply",
     ]
+    assert len(result["edited_user"]["messages"][0]["variants"]) == 2
     assert (
         result["original_branch"]["messages"][1]["content"] == "Manually edited reply"
     )
@@ -347,11 +351,8 @@ def test_chat_branching_editing_and_persistence(tmp_path: Path) -> None:
         "Continue from here",
         "Follow-up reply",
     ]
+    assert len(model.calls) == 3
     assert [message.content for message in model.calls[2]] == [
-        "You are a helpful assistant",
-        "Edited question",
-    ]
-    assert [message.content for message in model.calls[3]] == [
         "You are a helpful assistant",
         "Original question",
         "Manually edited reply",

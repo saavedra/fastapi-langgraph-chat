@@ -99,6 +99,11 @@ header p { margin: 3px 0 0; color: #8e9ab4; font-size: 13px; }
   border-bottom-left-radius: 5px;
 }
 
+.message.request-error {
+  border-color: #704052;
+  color: #f3c8d1;
+}
+
 .message.editing { width: 100%; }
 
 .message.editing:focus-within {
@@ -339,6 +344,16 @@ dialog::backdrop {
   padding: 24px 12px;
   color: #8e9ab4;
   text-align: center;
+}
+
+.thread-list-retry {
+  width: auto;
+  height: 32px;
+  display: block;
+  margin: 14px auto 0;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 12px;
 }
 
 .thread-item {
