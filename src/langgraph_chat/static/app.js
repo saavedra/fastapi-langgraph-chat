@@ -352,7 +352,7 @@ function showEmptyState() {
   empty.className = "empty";
   empty.id = "empty-state";
   title.textContent = "What can I help with?";
-  empty.append(title, document.createTextNode("Send a message to your LangGraph agent."));
+  empty.append(title, document.createTextNode("Send a message to your AI assistant."));
   messages.replaceChildren(empty);
   followOutput = true;
   lastScrollTop = 0;

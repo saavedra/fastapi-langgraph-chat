@@ -112,7 +112,7 @@ def test_root_serves_split_chat_interface(tmp_path: Path) -> None:
 
     page, styles, script, markdown = asyncio.run(run())
     assert page.status_code == 200
-    assert "LangGraph Chat" in page.text
+    assert "AI Chat Boilerplate" in page.text
     assert 'src="/app.js"' in page.text
     assert "Content-Security-Policy" in page.headers
     assert "grid-template-rows: auto minmax(0, 1fr) auto" in styles.text
