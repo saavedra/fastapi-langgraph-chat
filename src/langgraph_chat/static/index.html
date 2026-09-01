@@ -23,6 +23,12 @@
         </div>
         <button type="button" class="header-action" id="history-button">History</button>
         <button type="button" class="new-chat" id="new-chat-button">New chat</button>
+        <div class="chat-menu-container" id="chat-menu-container">
+          <button type="button" class="header-action chat-menu-toggle" id="chat-menu-button" aria-label="Chat options" aria-haspopup="menu" aria-controls="chat-menu" aria-expanded="false">⋮</button>
+          <div class="chat-menu" id="chat-menu" role="menu" hidden>
+            <button type="button" class="chat-menu-item destructive" id="delete-chat-button" role="menuitem" disabled>Delete chat</button>
+          </div>
+        </div>
       </header>
 
       <section id="messages" aria-live="polite">

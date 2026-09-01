@@ -119,6 +119,11 @@ def test_root_serves_split_chat_interface(tmp_path: Path) -> None:
     assert "grid-template-rows: auto minmax(0, 1fr) auto" in styles.text
     assert "overscroll-behavior: contain" in styles.text
     assert "overflow-anchor: none" in styles.text
+    assert ".message-row.editing" in styles.text
+    assert ".user-row.editing { margin-right: 4px; }" in styles.text
+    assert ".assistant-row.editing { margin-left: 4px; }" in styles.text
+    assert ".message.editing:focus-within" in styles.text
+    assert "background: transparent" in styles.text
     assert "scrollToBottomIfFollowing" in script.text
     assert "stopFollowingOutput" in script.text
     assert "deferredMarkdownRenders" in script.text
@@ -127,10 +132,18 @@ def test_root_serves_split_chat_interface(tmp_path: Path) -> None:
     assert "Regenerate response" in script.text
     assert "openHistory" in script.text
     assert "switchThread" in script.text
+    assert "deleteCurrentChat" in script.text
+    assert "await deleteThread(deletedThreadId)" in script.text
+    assert "value || currentHistory.messages.length === 0" in script.text
     assert "activeRequestController?.abort()" in script.text
     assert '"Stop generation"' in script.text
     assert "bubble.className = `message ${role} markdown`" in script.text
+    edit_shortcut = 'event.key === "Enter" && !event.shiftKey && !event.isComposing'
+    assert edit_shortcut in script.text
+    assert "resizeEditor" in script.text
+    assert 'bubble.addEventListener("dblclick"' in script.text
     assert "History" in page.text
+    assert "Delete chat" in page.text
     assert "DOMPurify.sanitize" in markdown.text
     assert "element.textContent = source" in markdown.text
     assert "integrity=" in page.text

@@ -73,6 +73,11 @@ header p { margin: 3px 0 0; color: #8e9ab4; font-size: 13px; }
   gap: 6px;
 }
 
+.message-row.editing { width: min(75%, 640px); }
+
+.user-row.editing { margin-right: 4px; }
+.assistant-row.editing { margin-left: 4px; }
+
 .user-row { align-self: flex-end; align-items: flex-end; }
 .assistant-row { align-self: flex-start; align-items: flex-start; }
 
@@ -92,6 +97,13 @@ header p { margin: 3px 0 0; color: #8e9ab4; font-size: 13px; }
   background: #171e2d;
   border: 1px solid #273248;
   border-bottom-left-radius: 5px;
+}
+
+.message.editing { width: 100%; }
+
+.message.editing:focus-within {
+  outline: 2px solid #9e8cff;
+  outline-offset: 2px;
 }
 
 .markdown { white-space: normal; }
@@ -164,21 +176,20 @@ header p { margin: 3px 0 0; color: #8e9ab4; font-size: 13px; }
 .variant-count { min-width: 30px; text-align: center; font-size: 11px; }
 
 .edit-input {
-  width: min(560px, 70vw);
+  width: 100%;
   min-height: 84px;
   max-height: 280px;
-  padding: 11px 12px;
-  resize: vertical;
-  border: 1px solid #4b5b78;
-  border-radius: 10px;
+  padding: 0;
+  resize: none;
+  border: 0;
+  border-radius: 0;
   outline: none;
-  background: #0f1624;
-  color: #eef2ff;
+  background: transparent;
+  color: inherit;
   font: inherit;
   line-height: 1.5;
+  overflow-y: hidden;
 }
-
-.edit-input:focus { border-color: #8068ec; box-shadow: 0 0 0 3px rgba(114, 87, 232, 0.15); }
 
 .composer {
   display: flex;
@@ -241,6 +252,45 @@ button:disabled { cursor: default; opacity: 0.45; transform: none; }
   color: #c8d1e5;
   font-size: 13px;
 }
+
+.chat-menu-container { position: relative; }
+
+.chat-menu-toggle {
+  width: 36px;
+  padding: 0;
+  font-size: 20px;
+  line-height: 1;
+}
+
+.chat-menu {
+  position: absolute;
+  z-index: 10;
+  top: calc(100% + 8px);
+  right: 0;
+  width: 150px;
+  padding: 6px;
+  border: 1px solid #344058;
+  border-radius: 11px;
+  background: #171e2d;
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.4);
+}
+
+.chat-menu[hidden] { display: none; }
+
+.chat-menu-item {
+  width: 100%;
+  height: auto;
+  padding: 9px 10px;
+  border-radius: 7px;
+  background: transparent;
+  color: #dbe3f6;
+  font-size: 13px;
+  text-align: left;
+}
+
+.chat-menu-item:hover { background: #202a3d; }
+.chat-menu-item:disabled:hover { background: transparent; }
+.chat-menu-item.destructive { color: #ff8fa3; }
 
 dialog {
   width: min(520px, calc(100% - 32px));
@@ -315,8 +365,10 @@ dialog::backdrop {
 @media (max-width: 600px) {
   main { padding-top: 18px; padding-bottom: 14px; gap: 14px; }
   .message-row { max-width: 88%; }
+  .message-row.editing { width: 88%; }
   .message-actions { opacity: 1; }
   header { gap: 8px; }
   .mark { display: none; }
   .header-action, .new-chat { padding: 0 10px; }
+  .chat-menu-toggle { width: 36px; padding: 0; }
 }

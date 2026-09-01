@@ -1,5 +1,6 @@
 import {
   consumeEventStream,
+  deleteThread,
   editMessageBranch,
   loadConversation,
   listThreads,
@@ -17,6 +18,10 @@ const historyButton = document.querySelector("#history-button");
 const historyDialog = document.querySelector("#history-dialog");
 const historyCloseButton = document.querySelector("#history-close-button");
 const threadList = document.querySelector("#thread-list");
+const chatMenuContainer = document.querySelector("#chat-menu-container");
+const chatMenuButton = document.querySelector("#chat-menu-button");
+const chatMenu = document.querySelector("#chat-menu");
+const deleteChatButton = document.querySelector("#delete-chat-button");
 const threadStorageKey = "langgraph-chat-thread-id";
 const checkpointStoragePrefix = "langgraph-chat-checkpoint:";
 let followOutput = true;
@@ -83,9 +88,23 @@ function setBusy(value) {
   sendButton.setAttribute("aria-label", canStop ? "Stop generation" : "Send message");
   newChatButton.disabled = value;
   historyButton.disabled = value;
+  chatMenuButton.disabled = value;
+  deleteChatButton.disabled = value || currentHistory.messages.length === 0;
   document.querySelectorAll(".message-action").forEach((button) => {
     button.disabled = value || button.dataset.unavailable === "true";
   });
+}
+
+function closeChatMenu() {
+  chatMenu.hidden = true;
+  chatMenuButton.setAttribute("aria-expanded", "false");
+}
+
+function toggleChatMenu() {
+  const willOpen = chatMenu.hidden;
+  chatMenu.hidden = !willOpen;
+  chatMenuButton.setAttribute("aria-expanded", String(willOpen));
+  if (willOpen && !deleteChatButton.disabled) deleteChatButton.focus();
 }
 
 function beginCancellableRequest(cancellable = true) {
@@ -207,7 +226,7 @@ function buildMessageActions(historyMessage, row, bubble) {
 
   actions.append(
     createActionButton("Edit", `Edit ${historyMessage.role} message`, () => {
-      beginEdit(historyMessage, row, bubble, actions);
+      beginEdit(historyMessage, row, bubble);
     }),
   );
   if (historyMessage.role === "assistant") {
@@ -232,33 +251,69 @@ function addMessage(text, role, historyMessage = null) {
   row.className = `message-row ${role}-row`;
   renderMessageContent(bubble, role, text);
   row.appendChild(bubble);
-  if (historyMessage) row.appendChild(buildMessageActions(historyMessage, row, bubble));
+  if (historyMessage) {
+    row.appendChild(buildMessageActions(historyMessage, row, bubble));
+    bubble.addEventListener("dblclick", (event) => {
+      if (event.target.closest("a") || row.classList.contains("editing") || busy) return;
+      event.preventDefault();
+      beginEdit(historyMessage, row, bubble);
+    });
+  }
   messages.appendChild(row);
   scrollToBottomIfFollowing();
   return bubble;
 }
 
-function beginEdit(historyMessage, row, bubble, actions) {
+function beginEdit(historyMessage, row, bubble) {
+  const actions = row.querySelector(":scope > .message-actions");
+  if (!actions || row.classList.contains("editing") || busy) return;
+
   const editor = document.createElement("textarea");
   editor.className = "edit-input";
   editor.value = historyMessage.content;
   editor.maxLength = 10000;
-  bubble.className = `message ${historyMessage.role}`;
+  row.classList.add("editing");
+  bubble.className = `message ${historyMessage.role} editing`;
   bubble.replaceChildren(editor);
+
+  function resizeEditor() {
+    const maximumHeight = 280;
+    editor.style.height = "auto";
+    editor.style.height = `${Math.min(editor.scrollHeight, maximumHeight)}px`;
+    editor.style.overflowY = editor.scrollHeight > maximumHeight ? "auto" : "hidden";
+  }
+
+  function saveEdit() {
+    const content = editor.value.trim();
+    if (content) editMessage(historyMessage, content);
+  }
+
+  function cancelEdit() {
+    row.classList.remove("editing");
+    renderMessageContent(bubble, historyMessage.role, historyMessage.content);
+    editActions.replaceWith(buildMessageActions(historyMessage, row, bubble));
+  }
 
   const editActions = document.createElement("div");
   editActions.className = "message-actions has-variants";
   editActions.append(
-    createActionButton("Save", "Save edit as a new branch", () => {
-      const content = editor.value.trim();
-      if (content) editMessage(historyMessage, content);
-    }),
-    createActionButton("Cancel", "Cancel edit", () => {
-      renderMessageContent(bubble, historyMessage.role, historyMessage.content);
-      editActions.replaceWith(buildMessageActions(historyMessage, row, bubble));
-    }),
+    createActionButton("Save", "Save edit as a new branch", saveEdit),
+    createActionButton("Cancel", "Cancel edit", cancelEdit),
   );
   actions.replaceWith(editActions);
+  editor.addEventListener("input", resizeEditor);
+  editor.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      cancelEdit();
+      return;
+    }
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      saveEdit();
+    }
+  });
+  resizeEditor();
   editor.focus();
   editor.setSelectionRange(editor.value.length, editor.value.length);
 }
@@ -322,6 +377,37 @@ async function openHistory() {
     showThreadListStatus(`Error: ${error.message}`);
   } finally {
     historyButton.disabled = busy;
+  }
+}
+
+async function deleteCurrentChat() {
+  closeChatMenu();
+  const confirmed = window.confirm(
+    `Delete chat ${threadId}? This removes all of its branches and cannot be undone.`,
+  );
+  if (!confirmed) {
+    chatMenuButton.focus();
+    return;
+  }
+
+  const deletedThreadId = threadId;
+  setBusy(true);
+  try {
+    await deleteThread(deletedThreadId);
+    historyLoadVersion += 1;
+    saveCheckpointId(null);
+    threadId = createThreadId();
+    saveThreadId(threadId);
+    activeCheckpointId = null;
+    currentHistory = { messages: [] };
+    deferredHistoryCheckpoint = null;
+    deferredMarkdownRenders.clear();
+    showEmptyState();
+  } catch (error) {
+    addMessage(`Error: ${error.message}`, "assistant");
+  } finally {
+    setBusy(false);
+    input.focus();
   }
 }
 
@@ -509,6 +595,20 @@ historyButton.addEventListener("click", openHistory);
 historyCloseButton.addEventListener("click", () => historyDialog.close());
 historyDialog.addEventListener("click", (event) => {
   if (event.target === historyDialog) historyDialog.close();
+});
+chatMenuButton.addEventListener("click", (event) => {
+  event.stopPropagation();
+  toggleChatMenu();
+});
+deleteChatButton.addEventListener("click", deleteCurrentChat);
+document.addEventListener("click", (event) => {
+  if (!chatMenuContainer.contains(event.target)) closeChatMenu();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !chatMenu.hidden) {
+    closeChatMenu();
+    chatMenuButton.focus();
+  }
 });
 
 newChatButton.addEventListener("click", () => {
